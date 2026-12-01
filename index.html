@@ -408,6 +408,15 @@
           <label for="list-lista-filter">Escolha a lista</label>
           <select id="list-lista-filter" onchange="handleListaFilterChange()"></select>
         </div>
+        <div class="field" id="list-lista-dept-filter-wrap" hidden>
+          <label>Departamentos desta lista</label>
+          <div class="filter-summary" id="list-lista-dept-hint">Os departamentos associados à lista aparecerão aqui.</div>
+          <div class="pending-cc-options" id="list-lista-dept-options"></div>
+          <div class="filter-actions">
+            <button type="button" onclick="selectAllListaDepartments()">Selecionar todos</button>
+            <button type="button" onclick="clearListaDepartments()">Limpar seleção</button>
+          </div>
+        </div>
         <div class="field" id="list-cc-filter-wrap" hidden>
           <label>Departamentos com protocolos pendentes</label>
           <div class="filter-summary" id="pending-cc-hint">Selecione os departamentos que deseja consultar.</div>
@@ -568,7 +577,7 @@
               <option value="Lista de Artes">Lista de Artes</option>
               <option value="__nova__">+ Criar nova lista</option>
             </select>
-            <div class="hint">Use este campo para identificar protocolos que pertencem a uma lista específica.</div>
+            <div class="hint">Você pode usar a mesma lista em protocolos de diferentes departamentos. Ao consultar a lista, os departamentos associados aparecerão agrupados para seleção.</div>
           </div>
           <div class="field" id="nova-lista-wrap" hidden>
             <label for="listaNova">Nome da nova lista</label>
@@ -731,6 +740,8 @@ let protocolos = [];
 let activeTab = 'pendentes';
 let protocolViewMode = 'all';
 let selectedListaFilter = 'Lista de Artes';
+let selectedListaDepartments = new Set();
+let selectedListaDepartmentScope = '';
 let selectedPendingDepartments = new Set();
 
 // A classificação é guardada dentro do campo observacoes já existente,
@@ -1167,6 +1178,62 @@ function populateListaFilterOptions(){
   select.value = selectedListaFilter;
 }
 
+function getDepartmentsInLista(listaName){
+  const counts = new Map();
+  protocolos.forEach(p => {
+    if(String(p.lista || '').trim() !== String(listaName || '').trim()) return;
+    const departamento = String(p.departamento || '').trim();
+    if(!departamento) return;
+    counts.set(departamento, (counts.get(departamento) || 0) + 1);
+  });
+
+  const order = getDepartmentOrder();
+  const known = [...counts.keys()].filter(name => order.includes(name));
+  const custom = [...counts.keys()]
+    .filter(name => !order.includes(name))
+    .sort((a,b) => a.localeCompare(b, 'pt-BR'));
+  const orderedNames = [...order.filter(name => counts.has(name)), ...custom];
+  return orderedNames.map(departamento => ({ departamento, count: counts.get(departamento) }));
+}
+
+function renderListaDepartmentOptions(){
+  const options = document.getElementById('list-lista-dept-options');
+  const hint = document.getElementById('list-lista-dept-hint');
+  if(!options || !hint) return;
+
+  const departments = getDepartmentsInLista(selectedListaFilter);
+  const scope = String(selectedListaFilter || '');
+  const available = new Set(departments.map(item => item.departamento));
+
+  // Ao trocar de lista, todos os departamentos associados começam selecionados.
+  if(scope !== selectedListaDepartmentScope){
+    selectedListaDepartmentScope = scope;
+    selectedListaDepartments = new Set(available);
+  }else{
+    selectedListaDepartments = new Set(
+      [...selectedListaDepartments].filter(departamento => available.has(departamento))
+    );
+  }
+
+  if(!departments.length){
+    hint.textContent = `Ainda não há departamentos associados à ${selectedListaFilter}. Para incluir um, crie um protocolo desse departamento e selecione esta mesma lista.`;
+    options.innerHTML = '<div class="list-empty" style="padding:14px 6px;">Nenhum departamento associado a esta lista ainda.</div>';
+    return;
+  }
+
+  hint.textContent = `${departments.length} departamento(s) associado(s). Selecione quais deseja visualizar.`;
+  options.innerHTML = departments.map(item => {
+    const checked = selectedListaDepartments.has(item.departamento) ? 'checked' : '';
+    const countLabel = item.count === 1 ? '1 protocolo' : `${item.count} protocolos`;
+    return `<label class="pending-cc-option">
+      <input type="checkbox" value="${escapeHtml(item.departamento)}" ${checked}
+        onchange="toggleListaDepartment(this.value, this.checked)">
+      <span><strong>${escapeHtml(item.departamento)}</strong><small>${countLabel} nesta lista</small></span>
+    </label>`;
+  }).join('');
+  hint.textContent += ` Selecionados: ${selectedListaDepartments.size}.`;
+}
+
 function renderPendingCostCenterOptions(pendentes){
   const options = document.getElementById('pending-cc-options');
   const hint = document.getElementById('pending-cc-hint');
@@ -1198,7 +1265,10 @@ function renderPendingCostCenterOptions(pendentes){
 
 function getFilteredProtocols(items){
   if(protocolViewMode === 'lista'){
-    return items.filter(p => String(p.lista || '').trim() === selectedListaFilter);
+    return items.filter(p =>
+      String(p.lista || '').trim() === selectedListaFilter &&
+      selectedListaDepartments.has(String(p.departamento || '').trim())
+    );
   }
   if(protocolViewMode === 'cc' && activeTab === 'pendentes'){
     return items.filter(p => selectedPendingDepartments.has(String(p.departamento || '').trim()));
@@ -1218,12 +1288,36 @@ function handleListViewModeChange(){
       getPendingDepartments(protocolos.filter(p => p.status === 'pendente')).map(x => x.departamento)
     );
   }
-  if(protocolViewMode === 'lista') populateListaFilterOptions();
+  if(protocolViewMode === 'lista'){
+    selectedListaDepartmentScope = '';
+    selectedListaDepartments.clear();
+    populateListaFilterOptions();
+  }
   renderList();
 }
 
 function handleListaFilterChange(){
   selectedListaFilter = document.getElementById('list-lista-filter').value || '';
+  selectedListaDepartmentScope = '';
+  selectedListaDepartments.clear();
+  renderList();
+}
+
+function toggleListaDepartment(departamento, checked){
+  if(checked) selectedListaDepartments.add(departamento);
+  else selectedListaDepartments.delete(departamento);
+  renderList();
+}
+
+function selectAllListaDepartments(){
+  selectedListaDepartments = new Set(
+    getDepartmentsInLista(selectedListaFilter).map(item => item.departamento)
+  );
+  renderList();
+}
+
+function clearListaDepartments(){
+  selectedListaDepartments.clear();
   renderList();
 }
 
@@ -1254,8 +1348,12 @@ function renderList(){
 
   document.getElementById('list-view-mode').value = protocolViewMode;
   document.getElementById('list-lista-filter-wrap').hidden = protocolViewMode !== 'lista';
+  document.getElementById('list-lista-dept-filter-wrap').hidden = protocolViewMode !== 'lista';
   document.getElementById('list-cc-filter-wrap').hidden = protocolViewMode !== 'cc';
-  if(protocolViewMode === 'lista') populateListaFilterOptions();
+  if(protocolViewMode === 'lista'){
+    populateListaFilterOptions();
+    renderListaDepartmentOptions();
+  }
   if(protocolViewMode === 'cc') renderPendingCostCenterOptions(pendentes);
 
   if(batchBox){
