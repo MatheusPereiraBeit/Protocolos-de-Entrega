@@ -401,7 +401,7 @@
           <select id="list-view-mode" onchange="handleListViewModeChange()">
             <option value="all">Todos os protocolos</option>
             <option value="lista">Somente uma lista</option>
-            <option value="cc">Centros de custo pendentes</option>
+            <option value="cc">Departamentos pendentes</option>
           </select>
         </div>
         <div class="field" id="list-lista-filter-wrap" hidden>
@@ -409,8 +409,8 @@
           <select id="list-lista-filter" onchange="handleListaFilterChange()"></select>
         </div>
         <div class="field" id="list-cc-filter-wrap" hidden>
-          <label>Centros de custo com protocolos pendentes</label>
-          <div class="filter-summary" id="pending-cc-hint">Selecione os centros de custo que deseja consultar.</div>
+          <label>Departamentos com protocolos pendentes</label>
+          <div class="filter-summary" id="pending-cc-hint">Selecione os departamentos que deseja consultar.</div>
           <div class="pending-cc-options" id="pending-cc-options"></div>
           <div class="filter-actions">
             <button type="button" onclick="selectAllPendingCostCenters()">Selecionar todos</button>
@@ -731,7 +731,7 @@ let protocolos = [];
 let activeTab = 'pendentes';
 let protocolViewMode = 'all';
 let selectedListaFilter = 'Lista de Artes';
-let selectedPendingCCs = new Set();
+let selectedPendingDepartments = new Set();
 
 // A classificação é guardada dentro do campo observacoes já existente,
 // usando um marcador interno para não exigir uma nova coluna no D1.
@@ -1108,7 +1108,7 @@ function switchTab(tab){
   // O filtro de centros de custo trata exclusivamente de protocolos pendentes.
   if(tab === 'entregues' && protocolViewMode === 'cc'){
     protocolViewMode = 'all';
-    selectedPendingCCs.clear();
+    selectedPendingDepartments.clear();
     document.getElementById('list-view-mode').value = 'all';
   }
   document.getElementById('tab-pendentes').classList.toggle('active', tab === 'pendentes');
@@ -1116,19 +1116,37 @@ function switchTab(tab){
   renderList();
 }
 
-function getPendingCostCenters(pendentes){
-  const map = new Map();
+function getDepartmentOrder(){
+  const select = document.getElementById('departamento');
+  if(!select) return [];
+  return [...select.options]
+    .filter(option => option.value && option.value !== 'Outro')
+    .map(option => option.textContent.trim())
+    .filter(Boolean);
+}
+
+function getPendingDepartments(pendentes){
+  const counts = new Map();
   pendentes.forEach(p => {
-    const cc = String(p.cc || '').trim();
-    if(!cc) return;
-    if(!map.has(cc)) map.set(cc, { cc, departments: new Set(), count: 0 });
-    const entry = map.get(cc);
-    if(p.departamento) entry.departments.add(p.departamento);
-    entry.count++;
+    const departamento = String(p.departamento || '').trim();
+    if(!departamento) return;
+    counts.set(departamento, (counts.get(departamento) || 0) + 1);
   });
-  return [...map.values()]
-    .map(x => ({ cc: x.cc, departments: [...x.departments].sort((a,b) => a.localeCompare(b, 'pt-BR')), count: x.count }))
-    .sort((a,b) => a.cc.localeCompare(b.cc, 'pt-BR'));
+
+  const order = getDepartmentOrder();
+  const known = [...counts.keys()].filter(name => order.includes(name));
+  const custom = [...counts.keys()]
+    .filter(name => !order.includes(name))
+    .sort((a,b) => a.localeCompare(b, 'pt-BR'));
+  const orderedNames = [
+    ...order.filter(name => counts.has(name)),
+    ...custom
+  ];
+
+  return orderedNames.map(departamento => ({
+    departamento,
+    count: counts.get(departamento)
+  }));
 }
 
 function populateListaFilterOptions(){
@@ -1154,27 +1172,28 @@ function renderPendingCostCenterOptions(pendentes){
   const hint = document.getElementById('pending-cc-hint');
   if(!options || !hint) return;
 
-  const centers = getPendingCostCenters(pendentes);
-  const available = new Set(centers.map(x => x.cc));
-  selectedPendingCCs = new Set([...selectedPendingCCs].filter(cc => available.has(cc)));
+  const departments = getPendingDepartments(pendentes);
+  const available = new Set(departments.map(x => x.departamento));
+  selectedPendingDepartments = new Set(
+    [...selectedPendingDepartments].filter(departamento => available.has(departamento))
+  );
 
-  hint.textContent = `${centers.length} centro(s) de custo com protocolos pendentes. Marque um ou mais para filtrar a lista.`;
-  if(!centers.length){
-    options.innerHTML = '<div class="list-empty" style="padding:14px 6px;">Não há centros de custo com protocolos pendentes.</div>';
+  hint.textContent = `${departments.length} departamento(s) com protocolos pendentes. Marque um ou mais para filtrar a lista.`;
+  if(!departments.length){
+    options.innerHTML = '<div class="list-empty" style="padding:14px 6px;">Não há departamentos com protocolos pendentes.</div>';
     return;
   }
 
-  options.innerHTML = centers.map(center => {
-    const checked = selectedPendingCCs.has(center.cc) ? 'checked' : '';
-    const dept = center.departments.join(', ');
+  options.innerHTML = departments.map(item => {
+    const checked = selectedPendingDepartments.has(item.departamento) ? 'checked' : '';
     return `<label class="pending-cc-option">
-      <input type="checkbox" value="${escapeHtml(center.cc)}" ${checked}
+      <input type="checkbox" value="${escapeHtml(item.departamento)}" ${checked}
         onchange="togglePendingCostCenter(this.value, this.checked)">
-      <span><strong>C.C. ${escapeHtml(center.cc)}</strong><small>${escapeHtml(dept)} · ${center.count} protocolo(s) pendente(s)</small></span>
+      <span><strong>${escapeHtml(item.departamento)}</strong><small>${item.count} protocolo(s) pendente(s)</small></span>
     </label>`;
   }).join('');
 
-  hint.textContent += ` Selecionados: ${selectedPendingCCs.size}.`;
+  hint.textContent += ` Selecionados: ${selectedPendingDepartments.size}.`;
 }
 
 function getFilteredProtocols(items){
@@ -1182,7 +1201,7 @@ function getFilteredProtocols(items){
     return items.filter(p => String(p.lista || '').trim() === selectedListaFilter);
   }
   if(protocolViewMode === 'cc' && activeTab === 'pendentes'){
-    return items.filter(p => selectedPendingCCs.has(String(p.cc || '').trim()));
+    return items.filter(p => selectedPendingDepartments.has(String(p.departamento || '').trim()));
   }
   return items;
 }
@@ -1195,8 +1214,8 @@ function handleListViewModeChange(){
       document.getElementById('tab-pendentes').classList.add('active');
       document.getElementById('tab-entregues').classList.remove('active');
     }
-    selectedPendingCCs = new Set(
-      getPendingCostCenters(protocolos.filter(p => p.status === 'pendente')).map(x => x.cc)
+    selectedPendingDepartments = new Set(
+      getPendingDepartments(protocolos.filter(p => p.status === 'pendente')).map(x => x.departamento)
     );
   }
   if(protocolViewMode === 'lista') populateListaFilterOptions();
@@ -1208,21 +1227,21 @@ function handleListaFilterChange(){
   renderList();
 }
 
-function togglePendingCostCenter(cc, checked){
-  if(checked) selectedPendingCCs.add(cc);
-  else selectedPendingCCs.delete(cc);
+function togglePendingCostCenter(departamento, checked){
+  if(checked) selectedPendingDepartments.add(departamento);
+  else selectedPendingDepartments.delete(departamento);
   renderList();
 }
 
 function selectAllPendingCostCenters(){
-  selectedPendingCCs = new Set(
-    getPendingCostCenters(protocolos.filter(p => p.status === 'pendente')).map(x => x.cc)
+  selectedPendingDepartments = new Set(
+    getPendingDepartments(protocolos.filter(p => p.status === 'pendente')).map(x => x.departamento)
   );
   renderList();
 }
 
 function clearPendingCostCenters(){
-  selectedPendingCCs.clear();
+  selectedPendingDepartments.clear();
   renderList();
 }
 
@@ -1269,9 +1288,9 @@ function renderList(){
     if(protocolViewMode === 'lista'){
       message = `Nenhum protocolo encontrado na lista <strong>${escapeHtml(selectedListaFilter)}</strong>.`;
     }else if(protocolViewMode === 'cc'){
-      message = selectedPendingCCs.size
-        ? 'Não há protocolos pendentes para os centros de custo selecionados.'
-        : 'Marque pelo menos um centro de custo acima para visualizar os protocolos.';
+      message = selectedPendingDepartments.size
+        ? 'Não há protocolos pendentes para os departamentos selecionados.'
+        : 'Marque pelo menos um departamento acima para visualizar os protocolos.';
     }
     container.innerHTML = `<div class="list-empty"><span class="big-icon">${activeTab === 'pendentes' ? '📋' : '📦'}</span>${message}</div>`;
     return;
