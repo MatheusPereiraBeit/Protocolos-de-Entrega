@@ -203,6 +203,20 @@
   .card-dept{font-family:'Archivo',sans-serif;font-weight:700;font-size:14.5px;}
   .card-sub{font-size:12.5px;color:var(--steel);margin-top:2px;}
   .card-date{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--steel);white-space:nowrap;flex-shrink:0;}
+  .card-meta-line{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:4px;}
+  .lista-chip{display:inline-flex;align-items:center;max-width:100%;padding:3px 8px;border-radius:20px;background:#E2A33B22;color:#936315;border:1px solid #E2A33B66;font-size:10.5px;font-weight:700;line-height:1.25;white-space:normal;}
+  .filter-panel{margin:0 0 14px;padding:13px 14px;}
+  .filter-panel .field{margin-bottom:8px;}
+  .filter-panel .field:last-child{margin-bottom:0;}
+  .filter-panel select{width:100%;padding:11px;border-radius:9px;border:1.5px solid var(--line);background:var(--white);font-size:14px;color:var(--ink);font-family:'Inter',sans-serif;min-height:44px;}
+  .pending-cc-options{display:grid;grid-template-columns:1fr;gap:7px;margin-top:9px;max-height:240px;overflow:auto;}
+  .pending-cc-option{display:flex;align-items:flex-start;gap:9px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--white);font-size:12.5px;color:var(--ink);cursor:pointer;}
+  .pending-cc-option input{width:17px;height:17px;accent-color:var(--ink);margin:1px 0 0;flex-shrink:0;}
+  .pending-cc-option small{display:block;color:var(--steel);font-size:11px;margin-top:2px;}
+  .filter-actions{display:flex;gap:8px;margin-top:9px;}
+  .filter-actions button{flex:1;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--ink);font-size:12px;font-weight:600;cursor:pointer;}
+  .filter-summary{font-size:11.5px;color:var(--steel);margin-top:5px;line-height:1.4;}
+  @media(max-width:520px){.filter-actions{flex-direction:column;}}
 
   .detail-block{background:var(--paper);border:1px solid var(--line);border-radius:11px;padding:14px 16px;margin-bottom:14px;}
   .detail-row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dotted var(--line);font-size:13.5px;gap:12px;}
@@ -380,6 +394,31 @@
         </div>
       </div>
 
+      <div id="protocol-filters" class="batch-download filter-panel">
+        <div class="batch-title"><span class="dot"></span>Filtros de protocolos</div>
+        <div class="field">
+          <label for="list-view-mode">Visualizar</label>
+          <select id="list-view-mode" onchange="handleListViewModeChange()">
+            <option value="all">Todos os protocolos</option>
+            <option value="lista">Somente uma lista</option>
+            <option value="cc">Centros de custo pendentes</option>
+          </select>
+        </div>
+        <div class="field" id="list-lista-filter-wrap" hidden>
+          <label for="list-lista-filter">Escolha a lista</label>
+          <select id="list-lista-filter" onchange="handleListaFilterChange()"></select>
+        </div>
+        <div class="field" id="list-cc-filter-wrap" hidden>
+          <label>Centros de custo com protocolos pendentes</label>
+          <div class="filter-summary" id="pending-cc-hint">Selecione os centros de custo que deseja consultar.</div>
+          <div class="pending-cc-options" id="pending-cc-options"></div>
+          <div class="filter-actions">
+            <button type="button" onclick="selectAllPendingCostCenters()">Selecionar todos</button>
+            <button type="button" onclick="clearPendingCostCenters()">Limpar seleção</button>
+          </div>
+        </div>
+      </div>
+
       <div id="batch-download" class="batch-download" hidden>
         <div class="batch-title"><span class="dot"></span>Baixar PDFs de um dia</div>
         <div class="batch-row">
@@ -517,6 +556,23 @@
           <div class="field" id="dept-outro-wrap" hidden>
             <label for="departamentoOutro">Nome do departamento</label>
             <input type="text" id="departamentoOutro" placeholder="Digite o departamento">
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-label"><span class="dot"></span>Classificação do protocolo</div>
+          <div class="field">
+            <label for="lista">Lista (opcional)</label>
+            <select id="lista" onchange="toggleNovaLista()">
+              <option value="">Sem classificação</option>
+              <option value="Lista de Artes">Lista de Artes</option>
+              <option value="__nova__">+ Criar nova lista</option>
+            </select>
+            <div class="hint">Use este campo para identificar protocolos que pertencem a uma lista específica.</div>
+          </div>
+          <div class="field" id="nova-lista-wrap" hidden>
+            <label for="listaNova">Nome da nova lista</label>
+            <input type="text" id="listaNova" placeholder="Ex.: Lista de Eventos">
           </div>
         </div>
 
@@ -673,6 +729,39 @@ const GOOGLE_SHEETS_WEBAPP = 'https://script.google.com/macros/s/AKfycbwqIRUX2bT
 let config = { retentionDays: 15 };
 let protocolos = [];
 let activeTab = 'pendentes';
+let protocolViewMode = 'all';
+let selectedListaFilter = 'Lista de Artes';
+let selectedPendingCCs = new Set();
+
+// A classificação é guardada dentro do campo observacoes já existente,
+// usando um marcador interno para não exigir uma nova coluna no D1.
+const LISTA_META_PREFIX = '[[PROTOCOLO_LISTA_V1:';
+
+function normalizeProtocol(p){
+  const normalized = { ...p };
+  const obs = String(normalized.observacoes || '');
+  const marker = obs.match(/^\[\[PROTOCOLO_LISTA_V1:([^\]]*)\]\]\r?\n?/);
+  if(marker){
+    try{ normalized.lista = decodeURIComponent(marker[1]); }
+    catch{ normalized.lista = marker[1]; }
+    normalized.observacoes = obs.slice(marker[0].length);
+  }else{
+    normalized.lista = normalized.lista || '';
+    normalized.observacoes = obs;
+  }
+  return normalized;
+}
+
+function serializeProtocol(p){
+  const cleanObs = String(p.observacoes || '').replace(/^\[\[PROTOCOLO_LISTA_V1:[^\]]*\]\]\r?\n?/, '');
+  const lista = String(p.lista || '').trim();
+  return {
+    ...p,
+    observacoes: lista
+      ? `${LISTA_META_PREFIX}${encodeURIComponent(lista)}]]\n${cleanObs}`
+      : cleanObs
+  };
+}
 let currentId = null;
 let currentSession = null;
 let selectedPendingIds = new Set();
@@ -783,7 +872,7 @@ async function saveConfig(){
 
 async function loadData(){
   const data = await cloudflareFetch('/api/protocolos');
-  protocolos = Array.isArray(data) ? data : [];
+  protocolos = Array.isArray(data) ? data.map(normalizeProtocol) : [];
 }
 
 /* ---------------- Google Sheets ---------------- */
@@ -907,13 +996,14 @@ async function sincronizarPlanilha(){
 async function saveProtocol(p){
   const data = await cloudflareFetch('/api/protocolos', {
     method: 'PUT',
-    body: JSON.stringify(p)
+    body: JSON.stringify(serializeProtocol(p))
   });
 
   // Mantém o objeto local alinhado com o que o Worker salvou.
   if(data?.protocol){
+    const saved = normalizeProtocol({ ...p, ...data.protocol });
     const index = protocolos.findIndex(x => x.id === p.id);
-    if(index >= 0) protocolos[index] = data.protocol;
+    if(index >= 0) protocolos[index] = saved;
   }
 }
 
@@ -1015,8 +1105,124 @@ function showToast(msg){
 /* ---------------- Tabs / list ---------------- */
 function switchTab(tab){
   activeTab = tab;
+  // O filtro de centros de custo trata exclusivamente de protocolos pendentes.
+  if(tab === 'entregues' && protocolViewMode === 'cc'){
+    protocolViewMode = 'all';
+    selectedPendingCCs.clear();
+    document.getElementById('list-view-mode').value = 'all';
+  }
   document.getElementById('tab-pendentes').classList.toggle('active', tab === 'pendentes');
   document.getElementById('tab-entregues').classList.toggle('active', tab === 'entregues');
+  renderList();
+}
+
+function getPendingCostCenters(pendentes){
+  const map = new Map();
+  pendentes.forEach(p => {
+    const cc = String(p.cc || '').trim();
+    if(!cc) return;
+    if(!map.has(cc)) map.set(cc, { cc, departments: new Set(), count: 0 });
+    const entry = map.get(cc);
+    if(p.departamento) entry.departments.add(p.departamento);
+    entry.count++;
+  });
+  return [...map.values()]
+    .map(x => ({ cc: x.cc, departments: [...x.departments].sort((a,b) => a.localeCompare(b, 'pt-BR')), count: x.count }))
+    .sort((a,b) => a.cc.localeCompare(b.cc, 'pt-BR'));
+}
+
+function populateListaFilterOptions(){
+  const select = document.getElementById('list-lista-filter');
+  if(!select) return;
+  const names = new Set(['Lista de Artes']);
+  protocolos.forEach(p => {
+    const name = String(p.lista || '').trim();
+    if(name) names.add(name);
+  });
+  const sorted = [...names].sort((a,b) => a.localeCompare(b, 'pt-BR'));
+  if(!sorted.includes(selectedListaFilter)){
+    selectedListaFilter = sorted.includes('Lista de Artes') ? 'Lista de Artes' : (sorted[0] || '');
+  }
+  select.innerHTML = sorted.map(name =>
+    `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`
+  ).join('');
+  select.value = selectedListaFilter;
+}
+
+function renderPendingCostCenterOptions(pendentes){
+  const options = document.getElementById('pending-cc-options');
+  const hint = document.getElementById('pending-cc-hint');
+  if(!options || !hint) return;
+
+  const centers = getPendingCostCenters(pendentes);
+  const available = new Set(centers.map(x => x.cc));
+  selectedPendingCCs = new Set([...selectedPendingCCs].filter(cc => available.has(cc)));
+
+  hint.textContent = `${centers.length} centro(s) de custo com protocolos pendentes. Marque um ou mais para filtrar a lista.`;
+  if(!centers.length){
+    options.innerHTML = '<div class="list-empty" style="padding:14px 6px;">Não há centros de custo com protocolos pendentes.</div>';
+    return;
+  }
+
+  options.innerHTML = centers.map(center => {
+    const checked = selectedPendingCCs.has(center.cc) ? 'checked' : '';
+    const dept = center.departments.join(', ');
+    return `<label class="pending-cc-option">
+      <input type="checkbox" value="${escapeHtml(center.cc)}" ${checked}
+        onchange="togglePendingCostCenter(this.value, this.checked)">
+      <span><strong>C.C. ${escapeHtml(center.cc)}</strong><small>${escapeHtml(dept)} · ${center.count} protocolo(s) pendente(s)</small></span>
+    </label>`;
+  }).join('');
+
+  hint.textContent += ` Selecionados: ${selectedPendingCCs.size}.`;
+}
+
+function getFilteredProtocols(items){
+  if(protocolViewMode === 'lista'){
+    return items.filter(p => String(p.lista || '').trim() === selectedListaFilter);
+  }
+  if(protocolViewMode === 'cc' && activeTab === 'pendentes'){
+    return items.filter(p => selectedPendingCCs.has(String(p.cc || '').trim()));
+  }
+  return items;
+}
+
+function handleListViewModeChange(){
+  protocolViewMode = document.getElementById('list-view-mode').value || 'all';
+  if(protocolViewMode === 'cc'){
+    if(activeTab !== 'pendentes'){
+      activeTab = 'pendentes';
+      document.getElementById('tab-pendentes').classList.add('active');
+      document.getElementById('tab-entregues').classList.remove('active');
+    }
+    selectedPendingCCs = new Set(
+      getPendingCostCenters(protocolos.filter(p => p.status === 'pendente')).map(x => x.cc)
+    );
+  }
+  if(protocolViewMode === 'lista') populateListaFilterOptions();
+  renderList();
+}
+
+function handleListaFilterChange(){
+  selectedListaFilter = document.getElementById('list-lista-filter').value || '';
+  renderList();
+}
+
+function togglePendingCostCenter(cc, checked){
+  if(checked) selectedPendingCCs.add(cc);
+  else selectedPendingCCs.delete(cc);
+  renderList();
+}
+
+function selectAllPendingCostCenters(){
+  selectedPendingCCs = new Set(
+    getPendingCostCenters(protocolos.filter(p => p.status === 'pendente')).map(x => x.cc)
+  );
+  renderList();
+}
+
+function clearPendingCostCenters(){
+  selectedPendingCCs.clear();
   renderList();
 }
 
@@ -1026,6 +1232,12 @@ function renderList(){
   const batchBox = document.getElementById('batch-download');
   const sheetSyncBox = document.getElementById('sheet-sync');
   const signBatchBox = document.getElementById('batch-signing');
+
+  document.getElementById('list-view-mode').value = protocolViewMode;
+  document.getElementById('list-lista-filter-wrap').hidden = protocolViewMode !== 'lista';
+  document.getElementById('list-cc-filter-wrap').hidden = protocolViewMode !== 'cc';
+  if(protocolViewMode === 'lista') populateListaFilterOptions();
+  if(protocolViewMode === 'cc') renderPendingCostCenterOptions(pendentes);
 
   if(batchBox){
     batchBox.hidden = activeTab !== 'entregues';
@@ -1039,25 +1251,72 @@ function renderList(){
   if(signBatchBox){
     signBatchBox.hidden = activeTab !== 'pendentes';
   }
-  selectedPendingIds = new Set([...selectedPendingIds].filter(id => pendentes.some(p => p.id === id)));
-  updateBatchSelectionUI(pendentes);
+
+  const pendentesVisiveis = getFilteredProtocols(pendentes);
+  selectedPendingIds = new Set([...selectedPendingIds].filter(id => pendentesVisiveis.some(p => p.id === id)));
+  updateBatchSelectionUI(pendentesVisiveis);
   document.getElementById('count-pendentes').textContent = pendentes.length;
   document.getElementById('count-entregues').textContent = entregues.length;
+
   const container = document.getElementById('list-container');
-  const items = activeTab === 'pendentes' ? pendentes : entregues;
+  const itemsOriginais = activeTab === 'pendentes' ? pendentes : entregues;
+  const items = getFilteredProtocols(itemsOriginais);
+
   if(items.length === 0){
-    container.innerHTML = `<div class="list-empty"><span class="big-icon">${activeTab === 'pendentes' ? '📋' : '📦'}</span>${activeTab === 'pendentes' ? 'Nenhum protocolo pendente.<br>Toque no + para criar um novo.' : 'Nenhum protocolo entregue ainda.'}</div>`;
+    let message = activeTab === 'pendentes'
+      ? 'Nenhum protocolo pendente.<br>Toque no + para criar um novo.'
+      : 'Nenhum protocolo entregue ainda.';
+    if(protocolViewMode === 'lista'){
+      message = `Nenhum protocolo encontrado na lista <strong>${escapeHtml(selectedListaFilter)}</strong>.`;
+    }else if(protocolViewMode === 'cc'){
+      message = selectedPendingCCs.size
+        ? 'Não há protocolos pendentes para os centros de custo selecionados.'
+        : 'Marque pelo menos um centro de custo acima para visualizar os protocolos.';
+    }
+    container.innerHTML = `<div class="list-empty"><span class="big-icon">${activeTab === 'pendentes' ? '📋' : '📦'}</span>${message}</div>`;
     return;
   }
+
   container.innerHTML = items.map(p => {
     const itemsCount = Array.isArray(p.items) ? p.items.length : 0;
     const itemsLabel = itemsCount === 1 ? '1 produto' : `${itemsCount} produtos`;
+    const listaChip = p.lista ? `<span class="lista-chip">${escapeHtml(p.lista)}</span>` : '';
+
     if(activeTab === 'pendentes'){
       const checked = selectedPendingIds.has(p.id) ? 'checked' : '';
       const itemPreview = getItemPreview(p);
-      return `<div class="card" id="pending-card-${p.id}" onclick="openSign('${p.id}')"><div class="card-top"><div class="pending-card-main"><input class="pending-select" type="checkbox" ${checked} aria-label="Selecionar protocolo NF ${escapeHtml(p.nf)}" onclick="event.stopPropagation(); togglePendingSelection('${p.id}', this.checked)"><div class="card-dept-wrap"><div class="card-dept">${escapeHtml(p.departamento)}</div><div class="card-sub">NF ${escapeHtml(p.nf)} · Sol. ${escapeHtml(p.solicitacao)} · ${itemsLabel}</div>${itemPreview ? `<div class="card-preview-items">${escapeHtml(itemPreview)}</div>` : ''}</div></div><div class="card-date">${formatDateDisplay(p.dataEntrega)}</div></div><span class="status-chip pendente">Aguardando assinatura</span><div class="card-actions"><button type="button" class="details-link" onclick="event.stopPropagation(); toggleProtocolDetails('${p.id}')" aria-expanded="false">Ver detalhes</button></div><div class="inline-details" id="details-${p.id}">${buildSummaryHtml(p, false)}</div></div>`;
+      return `<div class="card" id="pending-card-${p.id}" onclick="openSign('${p.id}')">
+        <div class="card-top">
+          <div class="pending-card-main">
+            <input class="pending-select" type="checkbox" ${checked} aria-label="Selecionar protocolo NF ${escapeHtml(p.nf)}" onclick="event.stopPropagation(); togglePendingSelection('${p.id}', this.checked)">
+            <div class="card-dept-wrap">
+              <div class="card-dept">${escapeHtml(p.departamento)}</div>
+              <div class="card-meta-line"><span class="card-sub">C.C. ${escapeHtml(p.cc)}</span>${listaChip}</div>
+              <div class="card-sub">NF ${escapeHtml(p.nf)} · Sol. ${escapeHtml(p.solicitacao)} · ${itemsLabel}</div>
+              ${itemPreview ? `<div class="card-preview-items">${escapeHtml(itemPreview)}</div>` : ''}
+            </div>
+          </div>
+          <div class="card-date">${formatDateDisplay(p.dataEntrega)}</div>
+        </div>
+        <span class="status-chip pendente">Aguardando assinatura</span>
+        <div class="card-actions"><button type="button" class="details-link" onclick="event.stopPropagation(); toggleProtocolDetails('${p.id}')" aria-expanded="false">Ver detalhes</button></div>
+        <div class="inline-details" id="details-${p.id}">${buildSummaryHtml(p, false)}</div>
+      </div>`;
     }
-    return `<div class="card" id="delivered-card-${p.id}" onclick="openDelivered('${p.id}')"><div class="card-top"><div><div class="card-dept">${escapeHtml(p.departamento)}</div><div class="card-sub">NF ${escapeHtml(p.nf)} · Recebido por ${escapeHtml(p.recebedor)} · ${itemsLabel}</div></div><div class="card-date">${formatDateShort(p.entregueEm)}</div></div><span class="status-chip entregue">Entregue</span><div class="card-actions"><button type="button" class="details-link" onclick="event.stopPropagation(); toggleProtocolDetails('${p.id}')" aria-expanded="false">Ver detalhes</button></div><div class="inline-details" id="details-${p.id}">${buildSummaryHtml(p, false)}${p.assinatura ? `<div style="margin-top:12px;font-size:12px;color:var(--steel);font-weight:600;">Assinatura</div><img class="sig-preview" src="${p.assinatura}" alt="Assinatura do recebedor">` : ''}</div></div>`;
+
+    return `<div class="card" id="delivered-card-${p.id}" onclick="openDelivered('${p.id}')">
+      <div class="card-top">
+        <div>
+          <div class="card-dept">${escapeHtml(p.departamento)}</div>
+          <div class="card-meta-line"><span class="card-sub">C.C. ${escapeHtml(p.cc)}</span>${listaChip}</div>
+          <div class="card-sub">NF ${escapeHtml(p.nf)} · Recebido por ${escapeHtml(p.recebedor)} · ${itemsLabel}</div>
+        </div>
+        <div class="card-date">${formatDateShort(p.entregueEm)}</div>
+      </div>
+      <span class="status-chip entregue">Entregue</span>
+      <div class="card-actions"><button type="button" class="details-link" onclick="event.stopPropagation(); toggleProtocolDetails('${p.id}')" aria-expanded="false">Ver detalhes</button></div>
+      <div class="inline-details" id="details-${p.id}">${buildSummaryHtml(p, false)}${p.assinatura ? `<div style="margin-top:12px;font-size:12px;color:var(--steel);font-weight:600;">Assinatura</div><img class="sig-preview" src="${p.assinatura}" alt="Assinatura do recebedor">` : ''}</div>
+    </div>`;
   }).join('');
 }
 function getItemPreview(p){
@@ -1091,12 +1350,14 @@ function updateBatchSelectionUI(pendentes){
 }
 function togglePendingSelection(id, checked){
   if(checked) selectedPendingIds.add(id); else selectedPendingIds.delete(id);
-  updateBatchSelectionUI(protocolos.filter(p => p.status === 'pendente'));
+  const pendentesVisiveis = getFilteredProtocols(protocolos.filter(p => p.status === 'pendente'));
+  updateBatchSelectionUI(pendentesVisiveis);
 }
 function toggleSelectAllPending(){
-  const pendentes = protocolos.filter(p => p.status === 'pendente');
-  const allSelected = pendentes.length > 0 && selectedPendingIds.size === pendentes.length;
-  if(allSelected) selectedPendingIds.clear(); else pendentes.forEach(p => selectedPendingIds.add(p.id));
+  const pendentes = getFilteredProtocols(protocolos.filter(p => p.status === 'pendente'));
+  const allSelected = pendentes.length > 0 && pendentes.every(p => selectedPendingIds.has(p.id));
+  if(allSelected) pendentes.forEach(p => selectedPendingIds.delete(p.id));
+  else pendentes.forEach(p => selectedPendingIds.add(p.id));
   renderList();
 }
 function openBatchSign(){
@@ -1179,6 +1440,35 @@ let itemCount = 0;
 let editingId = null;
 let editingExistingNfPath = null;
 
+function populateListaOptions(selected = ''){
+  const select = document.getElementById('lista');
+  if(!select) return;
+  const names = new Set(['Lista de Artes']);
+  protocolos.forEach(p => {
+    const name = String(p.lista || '').trim();
+    if(name) names.add(name);
+  });
+  const sorted = [...names].sort((a,b) => a.localeCompare(b, 'pt-BR'));
+  if(selected && !names.has(selected)) sorted.push(selected);
+  select.innerHTML =
+    '<option value="">Sem classificação</option>' +
+    sorted.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('') +
+    '<option value="__nova__">+ Criar nova lista</option>';
+  select.value = selected || '';
+  document.getElementById('listaNova').value = '';
+  toggleNovaLista();
+}
+
+function toggleNovaLista(){
+  const select = document.getElementById('lista');
+  const wrap = document.getElementById('nova-lista-wrap');
+  const input = document.getElementById('listaNova');
+  const isNew = select.value === '__nova__';
+  wrap.hidden = !isNew;
+  input.required = isNew;
+  if(!isNew) input.value = '';
+}
+
 function openNewForm(){
   editingId = null;
   editingExistingNfPath = null;
@@ -1221,6 +1511,7 @@ function editPending(id){
   document.getElementById('items-list').innerHTML = '';
   itemCount = 0;
   p.items.forEach(i => addItemRow(i.produto, i.quantidade));
+  populateListaOptions(p.lista || '');
   document.getElementById('recebedor').value = p.recebedor;
   document.getElementById('cc').value = p.cc;
   document.getElementById('observacoes').value = p.observacoes || '';
@@ -1240,6 +1531,7 @@ function resetFormFields(){
   document.getElementById('nf-existing').hidden = true;
   document.getElementById('nf-existing').textContent = '';
   editingExistingNfPath = null;
+  populateListaOptions('');
   toggleNfMode();
   document.getElementById('form-error').style.display = 'none';
 }
@@ -1445,6 +1737,10 @@ document.getElementById('form-novo').addEventListener('submit', async function(e
   const recebedor = document.getElementById('recebedor').value.trim();
   const cc = document.getElementById('cc').value.trim();
   const observacoes = document.getElementById('observacoes').value.trim();
+  const listaSelecionada = document.getElementById('lista').value;
+  const lista = listaSelecionada === '__nova__'
+    ? document.getElementById('listaNova').value.trim()
+    : listaSelecionada;
 
   const rowsRaw = [...document.querySelectorAll('.item-row')].map(r => ({
     produto: r.querySelector('.prod').value.trim(),
@@ -1454,6 +1750,13 @@ document.getElementById('form-novo').addEventListener('submit', async function(e
   const existingNfPath = editingId ? (protocolos.find(x => x.id === editingId)?.nfPdfPath || editingExistingNfPath) : null;
   if(nfModo !== 'nao' && !nfFile && !existingNfPath){
     errBox.textContent = 'Anexe o PDF da NF para esta opção.';
+    errBox.style.display = 'block';
+    errBox.scrollIntoView({behavior:'smooth', block:'center'});
+    return;
+  }
+
+  if(listaSelecionada === '__nova__' && !lista){
+    errBox.textContent = 'Digite o nome da nova lista ou selecione uma lista existente.';
     errBox.style.display = 'block';
     errBox.scrollIntoView({behavior:'smooth', block:'center'});
     return;
@@ -1484,12 +1787,12 @@ document.getElementById('form-novo').addEventListener('submit', async function(e
     if(!protocolToSave){ btn.disabled = false; btn.textContent = 'Salvar como pendente'; return; }
     oldNfPath = protocolToSave.nfPdfPath || editingExistingNfPath || null;
     if (oldNfPath && !protocolToSave.nfPdfPath) protocolToSave.nfPdfPath = oldNfPath;
-    Object.assign(protocolToSave, { fornecedor, nf, dataEntrega, solicitacao, departamento, recebedor, cc, observacoes, items: nfModo === 'muitos_itens' ? [] : items, nfModo });
+    Object.assign(protocolToSave, { fornecedor, nf, dataEntrega, solicitacao, departamento, recebedor, cc, observacoes, lista, items: nfModo === 'muitos_itens' ? [] : items, nfModo });
   }else{
     protocolToSave = {
       id: (crypto.randomUUID ? crypto.randomUUID() : 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2)),
       status: 'pendente',
-      fornecedor, nf, dataEntrega, solicitacao, departamento, recebedor, cc, observacoes, items: nfModo === 'muitos_itens' ? [] : items, nfModo, nfPdfPath: null,
+      fornecedor, nf, dataEntrega, solicitacao, departamento, recebedor, cc, observacoes, lista, items: nfModo === 'muitos_itens' ? [] : items, nfModo, nfPdfPath: null,
       assinatura: null,
       criadoEm: new Date().toISOString(),
       entregueEm: null
@@ -1584,6 +1887,7 @@ function buildSummaryHtml(p, editableLink){
     <div class="detail-row"><span class="k">Departamento</span><span class="v">${escapeHtml(p.departamento)}</span></div>
     <div class="detail-row"><span class="k">Recebedor</span><span class="v">${escapeHtml(p.recebedor)}</span></div>
     <div class="detail-row"><span class="k">C.C.</span><span class="v">${escapeHtml(p.cc)}</span></div>
+    ${p.lista ? `<div class="detail-row"><span class="k">Lista</span><span class="v">${escapeHtml(p.lista)}</span></div>` : ''}
     ${p.observacoes ? `<div class="detail-row"><span class="k">Observações</span><span class="v" style="white-space:pre-wrap;max-width:70%;">${escapeHtml(p.observacoes)}</span></div>` : ''}
     ${p.nfModo === 'muitos_itens' ? `<div class="detail-row"><span class="k">Itens</span><span class="v">Acompanhado de NF com muitos itens</span></div>` : ''}
     ${p.nfPdfPath ? `<div class="detail-row"><span class="k">NF arquivada</span><span class="v">PDF anexado</span></div>` : ''}
@@ -1823,6 +2127,7 @@ function createPDF(entry){
 
   field('Solicitação', entry.solicitacao);
   field('Departamento', entry.departamento);
+  if(entry.lista) field('Lista', entry.lista);
 
   doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
   doc.text('RECEBEDOR', margin, y);
