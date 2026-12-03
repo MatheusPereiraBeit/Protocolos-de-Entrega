@@ -441,15 +441,17 @@
       </div>
 
       <div id="pending-list-download" class="batch-download" hidden>
-        <div class="batch-title"><span class="dot"></span>Baixar protocolos pendentes da lista</div>
+        <div class="batch-title"><span class="dot"></span>Baixar protocolos pendentes da lista por dia</div>
+        <div style="font-size:12.5px;font-weight:600;color:var(--steel);margin-bottom:9px;" id="pending-list-download-name">Lista selecionada</div>
         <div class="batch-row">
           <div>
-            <div style="font-size:12.5px;font-weight:600;color:var(--steel);" id="pending-list-download-name">Lista selecionada</div>
-            <div class="batch-hint" id="pending-list-download-count">Os PDFs serão gerados sem alterar o status dos protocolos.</div>
+            <label for="pending-list-download-date">Dia de criação dos protocolos</label>
+            <input type="date" id="pending-list-download-date" onchange="renderList()">
           </div>
-          <button type="button" class="batch-btn" id="pending-list-download-btn" onclick="downloadPendingListaPDFs()">Baixar PDFs da lista</button>
+          <button type="button" class="batch-btn" id="pending-list-download-btn" onclick="downloadPendingListaPDFs()">Baixar PDFs do dia</button>
         </div>
-        <div class="batch-hint">Serão incluídos os protocolos ainda pendentes dos departamentos selecionados nesta lista. Os arquivos serão reunidos em um ZIP.</div>
+        <div class="batch-hint" id="pending-list-download-count">Selecione o dia para conferir quantos protocolos serão incluídos.</div>
+        <div class="batch-hint">Serão incluídos somente os protocolos ainda pendentes, da lista e dos departamentos selecionados, criados no dia escolhido. Os arquivos serão reunidos em um ZIP.</div>
       </div>
 
       <div id="sheet-sync" class="batch-download" hidden>
@@ -790,6 +792,16 @@ let currentSession = null;
 let selectedPendingIds = new Set();
 let batchSigningIds = [];
 
+function getLocalDateInputValue(value){
+  if(!value) return '';
+  const date = new Date(value);
+  if(Number.isNaN(date.getTime())) return '';
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth()+1).padStart(2,'0');
+  const dd = String(date.getDate()).padStart(2,'0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 function initBatchDate(){
   const el = document.getElementById('batch-date');
   if(el && !el.value){
@@ -798,6 +810,13 @@ function initBatchDate(){
     const mm = String(now.getMonth()+1).padStart(2,'0');
     const dd = String(now.getDate()).padStart(2,'0');
     el.value = `${yyyy}-${mm}-${dd}`;
+  }
+}
+
+function initPendingListaDate(){
+  const el = document.getElementById('pending-list-download-date');
+  if(el && !el.value){
+    el.value = getLocalDateInputValue(new Date());
   }
 }
 
@@ -1376,12 +1395,20 @@ function renderList(){
     const showPendingListDownload = activeTab === 'pendentes' && protocolViewMode === 'lista';
     pendingListBox.hidden = !showPendingListDownload;
     if(showPendingListDownload){
-      const listEntries = getFilteredProtocols(pendentes);
+      initPendingListaDate();
+      const selectedDate = document.getElementById('pending-list-download-date')?.value || '';
+      const listEntries = getFilteredProtocols(pendentes).filter(p =>
+        getLocalDateInputValue(p.criadoEm) === selectedDate
+      );
       const listName = document.getElementById('pending-list-download-name');
       const listCount = document.getElementById('pending-list-download-count');
       const listButton = document.getElementById('pending-list-download-btn');
       if(listName) listName.textContent = selectedListaFilter || 'Lista não selecionada';
-      if(listCount) listCount.textContent = `${listEntries.length} protocolo${listEntries.length === 1 ? '' : 's'} pendente${listEntries.length === 1 ? '' : 's'} encontrado${listEntries.length === 1 ? '' : 's'}.`;
+      if(listCount){
+        listCount.textContent = selectedDate
+          ? `${listEntries.length} protocolo${listEntries.length === 1 ? '' : 's'} pendente${listEntries.length === 1 ? '' : 's'} encontrado${listEntries.length === 1 ? '' : 's'} em ${formatDateDisplay(selectedDate)}.`
+          : 'Selecione uma data para conferir os protocolos.';
+      }
       if(listButton) listButton.disabled = listEntries.length === 0;
     }
   }
@@ -2362,19 +2389,26 @@ async function gerarPDF(entry){
 
 async function downloadPendingListaPDFs(){
   const btn = document.getElementById('pending-list-download-btn');
+  const dateInput = document.getElementById('pending-list-download-date');
+  const selectedDate = dateInput ? dateInput.value : '';
   const listName = String(selectedListaFilter || '').trim();
   if(!listName){
     showToast('Selecione uma lista.');
     return;
   }
+  if(!selectedDate){
+    showToast('Selecione o dia de criação dos protocolos.');
+    return;
+  }
 
-  // Respeita a lista escolhida e os departamentos marcados no filtro.
+  // Respeita a lista, os departamentos marcados e somente o dia escolhido.
   const entries = getFilteredProtocols(
     protocolos.filter(p => p.status === 'pendente')
-  ).sort((a,b) => new Date(a.criadoEm) - new Date(b.criadoEm));
+  ).filter(p => getLocalDateInputValue(p.criadoEm) === selectedDate)
+   .sort((a,b) => new Date(a.criadoEm) - new Date(b.criadoEm));
 
   if(entries.length === 0){
-    showToast('Nenhum protocolo pendente encontrado nessa seleção.');
+    showToast('Nenhum protocolo pendente encontrado nessa lista para o dia escolhido.');
     return;
   }
 
@@ -2409,12 +2443,12 @@ async function downloadPendingListaPDFs(){
     const url = URL.createObjectURL(zipBlob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `protocolos-pendentes_${slugify(listName)}.zip`;
+    a.download = `protocolos-pendentes_${slugify(listName)}_${selectedDate.split('-').reverse().join('-')}.zip`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    showToast(`${entries.length} PDF${entries.length === 1 ? '' : 's'} da ${listName} compactado${entries.length === 1 ? '' : 's'} em ZIP.`);
+    showToast(`${entries.length} PDF${entries.length === 1 ? '' : 's'} da ${listName} de ${formatDateDisplay(selectedDate)} compactado${entries.length === 1 ? '' : 's'} em ZIP.`);
   }catch(err){
     console.error('Download dos protocolos pendentes da lista:', err);
     showToast('Não foi possível gerar o ZIP dos protocolos pendentes.');
