@@ -440,6 +440,18 @@
         <div class="batch-hint">Serão incluídos todos os protocolos marcados como entregues nessa data.</div>
       </div>
 
+      <div id="pending-list-download" class="batch-download" hidden>
+        <div class="batch-title"><span class="dot"></span>Baixar protocolos pendentes da lista</div>
+        <div class="batch-row">
+          <div>
+            <div style="font-size:12.5px;font-weight:600;color:var(--steel);" id="pending-list-download-name">Lista selecionada</div>
+            <div class="batch-hint" id="pending-list-download-count">Os PDFs serão gerados sem alterar o status dos protocolos.</div>
+          </div>
+          <button type="button" class="batch-btn" id="pending-list-download-btn" onclick="downloadPendingListaPDFs()">Baixar PDFs da lista</button>
+        </div>
+        <div class="batch-hint">Serão incluídos os protocolos ainda pendentes dos departamentos selecionados nesta lista. Os arquivos serão reunidos em um ZIP.</div>
+      </div>
+
       <div id="sheet-sync" class="batch-download" hidden>
         <div class="batch-title"><span class="dot"></span>Google Planilhas</div>
         <div class="batch-row">
@@ -1369,6 +1381,21 @@ function renderList(){
     signBatchBox.hidden = activeTab !== 'pendentes';
   }
 
+  const pendingListBox = document.getElementById('pending-list-download');
+  if(pendingListBox){
+    const showPendingListDownload = activeTab === 'pendentes' && protocolViewMode === 'lista';
+    pendingListBox.hidden = !showPendingListDownload;
+    if(showPendingListDownload){
+      const listEntries = getFilteredProtocols(pendentes);
+      const listName = document.getElementById('pending-list-download-name');
+      const listCount = document.getElementById('pending-list-download-count');
+      const listButton = document.getElementById('pending-list-download-btn');
+      if(listName) listName.textContent = selectedListaFilter || 'Lista não selecionada';
+      if(listCount) listCount.textContent = `${listEntries.length} protocolo${listEntries.length === 1 ? '' : 's'} pendente${listEntries.length === 1 ? '' : 's'} encontrado${listEntries.length === 1 ? '' : 's'}.`;
+      if(listButton) listButton.disabled = listEntries.length === 0;
+    }
+  }
+
   const pendentesVisiveis = getFilteredProtocols(pendentes);
   selectedPendingIds = new Set([...selectedPendingIds].filter(id => pendentesVisiveis.some(p => p.id === id)));
   updateBatchSelectionUI(pendentesVisiveis);
@@ -2216,7 +2243,7 @@ function createPDF(entry){
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.setTextColor(100);
-  doc.text('Confirmação digital de recebimento', margin, y);
+  doc.text(entry.status === 'pendente' ? 'Protocolo para conferência e recebimento' : 'Confirmação digital de recebimento', margin, y);
   doc.setTextColor(20);
   y += 10;
   doc.setDrawColor(210);
@@ -2255,7 +2282,7 @@ function createPDF(entry){
   y += 14;
 
   doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
-  doc.text('Produtos recebidos', margin, y);
+  doc.text(entry.status === 'pendente' ? 'Produtos a entregar' : 'Produtos recebidos', margin, y);
   y += 4;
 
   doc.autoTable({
@@ -2341,6 +2368,70 @@ async function gerarPDF(entry){
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function downloadPendingListaPDFs(){
+  const btn = document.getElementById('pending-list-download-btn');
+  const listName = String(selectedListaFilter || '').trim();
+  if(!listName){
+    showToast('Selecione uma lista.');
+    return;
+  }
+
+  // Respeita a lista escolhida e os departamentos marcados no filtro.
+  const entries = getFilteredProtocols(
+    protocolos.filter(p => p.status === 'pendente')
+  ).sort((a,b) => new Date(a.criadoEm) - new Date(b.criadoEm));
+
+  if(entries.length === 0){
+    showToast('Nenhum protocolo pendente encontrado nessa seleção.');
+    return;
+  }
+
+  if(!window.JSZip){
+    showToast('Não foi possível carregar o compactador ZIP.');
+    return;
+  }
+
+  const originalText = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = 'Gerando ZIP…'; }
+
+  try{
+    const zip = new JSZip();
+    const usedNames = new Set();
+
+    for(const entry of entries){
+      let base = `protocolo-pendente_${slugify(entry.departamento)}_SC_${slugify(entry.solicitacao)}`;
+      let filename = `${base}.pdf`;
+      let n = 2;
+
+      while(usedNames.has(filename.toLowerCase())){
+        filename = `${base}_${n}.pdf`;
+        n++;
+      }
+
+      usedNames.add(filename.toLowerCase());
+      const blob = await buildMergedPdfBlob(entry);
+      zip.file(filename, blob);
+    }
+
+    const zipBlob = await zip.generateAsync({type:'blob', compression:'DEFLATE', compressionOptions:{level:6}});
+    const url = URL.createObjectURL(zipBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `protocolos-pendentes_${slugify(listName)}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast(`${entries.length} PDF${entries.length === 1 ? '' : 's'} da ${listName} compactado${entries.length === 1 ? '' : 's'} em ZIP.`);
+  }catch(err){
+    console.error('Download dos protocolos pendentes da lista:', err);
+    showToast('Não foi possível gerar o ZIP dos protocolos pendentes.');
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = originalText; }
+    renderList();
+  }
 }
 
 async function downloadDayPDFs(){
