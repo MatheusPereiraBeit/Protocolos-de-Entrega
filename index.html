@@ -864,37 +864,43 @@ function protocolToDb(p){
 
 async function cloudflareFetch(path, options = {}) {
   const headers = new Headers(options.headers || {});
+  const method = String(options.method || 'GET').toUpperCase();
 
-  // FormData deve definir o Content-Type automaticamente, incluindo o boundary.
-  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+  // Não envia Content-Type em GET/HEAD: isso evita preflight CORS desnecessário.
+  // Em operações que enviam dados, mantém application/json; FormData define o boundary sozinho.
+  if (!['GET', 'HEAD'].includes(method) &&
+      !(options.body instanceof FormData) &&
+      !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(`${CLOUDFLARE_API}${path}`, {
-    ...options,
-    headers,
-    credentials: 'omit'
-  });
+  let response;
+  try {
+    response = await fetch(`${CLOUDFLARE_API}${path}`, {
+      ...options,
+      headers,
+      credentials: 'omit'
+    });
+  } catch (err) {
+    throw new Error(`Falha de conexão com a API Cloudflare em ${path}: ${err?.message || err}`);
+  }
 
   if (!response.ok) {
     let message = `Erro HTTP ${response.status}`;
-
-    try {
-      const data = await response.json();
-      message = data.error || data.message || message;
-    } catch {
-      // Mantém a mensagem HTTP padrão quando a resposta não for JSON.
+    const rawBody = await response.text().catch(() => '');
+    if (rawBody) {
+      try {
+        const data = JSON.parse(rawBody);
+        message = data.error || data.message || message;
+      } catch {
+        message = rawBody.slice(0, 400) || message;
+      }
     }
-
-    throw new Error(message);
+    throw new Error(`${message} (HTTP ${response.status} em ${path})`);
   }
 
   const contentType = response.headers.get('content-type') || '';
-
-  if (contentType.includes('application/json')) {
-    return response.json();
-  }
-
+  if (contentType.includes('application/json')) return response.json();
   return response;
 }
 
@@ -1099,22 +1105,69 @@ async function signOut(){
 }
 
 async function initializeApp(){
-  const { data: { session } } = await sb.auth.getSession();
-  currentSession = session;
-  if(!session){ setAuthVisible(true); return; }
-  setAuthVisible(false);
+  let etapa = 'consultar a sessão de login no Supabase';
+  const avisos = [];
   try{
-    await loadConfig();
+    const { data: { session } } = await sb.auth.getSession();
+    currentSession = session;
+    if(!session){ setAuthVisible(true); return; }
+    setAuthVisible(false);
+
+    // A configuração de retenção é auxiliar: se falhar, ainda tentamos carregar os protocolos.
+    etapa = 'consultar as configurações da API Cloudflare (/api/config)';
+    try{
+      await loadConfig();
+    }catch(configError){
+      console.error('Falha ao consultar /api/config:', configError);
+      avisos.push('A configuração de retenção não foi carregada.');
+    }
+
+    // Esta é a consulta essencial: se falhar, a tela informa o erro específico da API/D1.
+    etapa = 'carregar os protocolos do banco D1 (/api/protocolos)';
     await loadData();
-    await cleanupExpired();
+
+    // A limpeza automática não deve impedir a visualização de protocolos já carregados.
+    etapa = 'executar a limpeza automática (/api/cleanup)';
+    try{
+      await cleanupExpired();
+    }catch(cleanupError){
+      console.error('Falha ao executar /api/cleanup:', cleanupError);
+      avisos.push('A limpeza automática do histórico não foi executada.');
+    }
+
+    etapa = 'exibir os protocolos na tela';
     document.getElementById('loading').hidden = true;
     document.getElementById('list-container').hidden = false;
     renderList();
+    if(avisos.length){
+      showToast(`Protocolos carregados. Atenção: ${avisos.join(' ')}`);
+    }
   }catch(e){
-    console.error(e);
+    const detalhe = String(e?.message || e || 'Erro desconhecido');
+    console.error(`Falha ao ${etapa}:`, e);
     document.getElementById('loading').hidden = false;
     document.getElementById('list-container').hidden = true;
-    showToast('Erro ao carregar os protocolos. Verifique a configuração do banco.');
+
+    const loading = document.getElementById('loading');
+    loading.innerHTML = '';
+    const box = document.createElement('div');
+    box.style.cssText = 'max-width:520px;margin:0 auto;padding:18px;text-align:left;background:#B5453A12;border:1px solid #B5453A55;border-radius:10px;color:var(--ink);line-height:1.5;';
+    const title = document.createElement('strong');
+    title.textContent = `Não foi possível ${etapa}.`;
+    const detail = document.createElement('div');
+    detail.style.cssText = 'font-size:12px;margin-top:8px;overflow-wrap:anywhere;color:var(--danger);';
+    detail.textContent = detalhe;
+    const note = document.createElement('div');
+    note.style.cssText = 'font-size:12px;margin-top:10px;color:var(--steel);';
+    note.textContent = 'A mensagem acima identifica qual etapa falhou. Se mencionar /api/protocolos, confira o Worker da Cloudflare e o vínculo do banco D1.';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Tentar novamente';
+    retry.style.cssText = 'margin-top:14px;padding:10px 14px;border:0;border-radius:8px;background:var(--ink);color:white;font-weight:700;cursor:pointer;';
+    retry.addEventListener('click', initializeApp);
+    box.append(title, detail, note, retry);
+    loading.appendChild(box);
+    showToast('Falha ao carregar. Veja o detalhe exibido na tela.');
   }
 }
 
