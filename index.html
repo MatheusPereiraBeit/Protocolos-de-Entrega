@@ -1127,13 +1127,8 @@ function showToast(msg){
 
 /* ---------------- Tabs / list ---------------- */
 function switchTab(tab){
+  // Mantém o filtro selecionado ao alternar entre as abas.
   activeTab = tab;
-  // O filtro de centros de custo trata exclusivamente de protocolos pendentes.
-  if(tab === 'entregues' && protocolViewMode === 'cc'){
-    protocolViewMode = 'all';
-    selectedPendingDepartments.clear();
-    document.getElementById('list-view-mode').value = 'all';
-  }
   document.getElementById('tab-pendentes').classList.toggle('active', tab === 'pendentes');
   document.getElementById('tab-entregues').classList.toggle('active', tab === 'entregues');
   renderList();
@@ -1282,7 +1277,7 @@ function getFilteredProtocols(items){
       selectedListaDepartments.has(String(p.departamento || '').trim())
     );
   }
-  if(protocolViewMode === 'cc' && activeTab === 'pendentes'){
+  if(protocolViewMode === 'cc'){
     return items.filter(p => selectedPendingDepartments.has(String(p.departamento || '').trim()));
   }
   return items;
@@ -1291,11 +1286,6 @@ function getFilteredProtocols(items){
 function handleListViewModeChange(){
   protocolViewMode = document.getElementById('list-view-mode').value || 'all';
   if(protocolViewMode === 'cc'){
-    if(activeTab !== 'pendentes'){
-      activeTab = 'pendentes';
-      document.getElementById('tab-pendentes').classList.add('active');
-      document.getElementById('tab-entregues').classList.remove('active');
-    }
     selectedPendingDepartments = new Set(
       getPendingDepartments(protocolos.filter(p => p.status === 'pendente')).map(x => x.departamento)
     );
