@@ -744,33 +744,36 @@ let selectedListaDepartments = new Set();
 let selectedListaDepartmentScope = '';
 let selectedPendingDepartments = new Set();
 
-// A classificação é guardada dentro do campo observacoes já existente,
-// usando um marcador interno para não exigir uma nova coluna no D1.
+// Compatibilidade com protocolos antigos que ainda tenham a lista
+// embutida no campo observacoes. Novos protocolos usam a coluna lista do D1.
 const LISTA_META_PREFIX = '[[PROTOCOLO_LISTA_V1:';
 
 function normalizeProtocol(p){
   const normalized = { ...p };
   const obs = String(normalized.observacoes || '');
+  // Lê também protocolos antigos que ainda tenham a lista embutida nas observações.
   const marker = obs.match(/^\[\[PROTOCOLO_LISTA_V1:([^\]]*)\]\]\r?\n?/);
   if(marker){
-    try{ normalized.lista = decodeURIComponent(marker[1]); }
-    catch{ normalized.lista = marker[1]; }
+    if(!normalized.lista){
+      try{ normalized.lista = decodeURIComponent(marker[1]); }
+      catch{ normalized.lista = marker[1]; }
+    }
     normalized.observacoes = obs.slice(marker[0].length);
   }else{
-    normalized.lista = normalized.lista || '';
+    normalized.lista = String(normalized.lista || '').trim();
     normalized.observacoes = obs;
   }
   return normalized;
 }
 
 function serializeProtocol(p){
+  // A lista agora é enviada em campo próprio para o Cloudflare Worker/D1.
+  // Remove o marcador legado das observações sem perder a classificação.
   const cleanObs = String(p.observacoes || '').replace(/^\[\[PROTOCOLO_LISTA_V1:[^\]]*\]\]\r?\n?/, '');
-  const lista = String(p.lista || '').trim();
   return {
     ...p,
-    observacoes: lista
-      ? `${LISTA_META_PREFIX}${encodeURIComponent(lista)}]]\n${cleanObs}`
-      : cleanObs
+    lista: String(p.lista || '').trim(),
+    observacoes: cleanObs
   };
 }
 let currentId = null;
@@ -802,6 +805,7 @@ function dbToProtocol(row){
     departamento: row.departamento || '',
     recebedor: row.recebedor || '',
     cc: row.cc || '',
+    lista: row.lista || '',
     observacoes: row.observacoes || '',
     items: Array.isArray(row.items) ? row.items : [],
     assinatura: row.assinatura || null,
@@ -823,6 +827,7 @@ function protocolToDb(p){
     departamento: p.departamento,
     recebedor: p.recebedor,
     cc: p.cc,
+    lista: p.lista || '',
     observacoes: p.observacoes || '',
     items: p.items,
     assinatura: p.assinatura,
