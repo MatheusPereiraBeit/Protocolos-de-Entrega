@@ -978,13 +978,15 @@ async function sincronizarPlanilha(){
       throw new Error('O navegador não conseguiu enviar os dados.');
     }
 
+    // sendBeacon confirma apenas que o navegador aceitou enfileirar o envio.
+    // O Apps Script processa em segundo plano e não devolve confirmação ao site.
     if(status){
       status.textContent =
-        `✓ ${dados.length} protocolo(s) enviados para a planilha. Quantidades incluídas.`;
+        `Envio iniciado para ${dados.length} protocolo(s). Confira a planilha para confirmar a gravação.`;
     }
 
     showToast(
-      `${dados.length} protocolo(s) enviados com as quantidades.`
+      `Envio iniciado para ${dados.length} protocolo(s). Confira a planilha.`
     );
 
   }catch(err){
@@ -1688,7 +1690,7 @@ function toggleNfMode(){
   const addBtn = document.querySelector('.add-btn');
   const many = mode === 'muitos_itens';
   wrap.hidden = mode === 'nao';
-  file.required = mode !== 'nao' && !document.getElementById('nf-existing')?.hidden;
+  file.required = mode !== 'nao' && !!document.getElementById('nf-existing')?.hidden;
   if (itemsSection) itemsSection.hidden = many;
   if (addBtn) addBtn.hidden = many;
   const note = document.getElementById('nf-pdf-note');
@@ -2020,43 +2022,121 @@ async function confirmSign(){
   const signReceiver = document.getElementById('sign-recebedor').value.trim();
   if(!signReceiver){ errBox.textContent = 'O nome do recebedor é obrigatório para confirmar o recebimento.'; errBox.style.display = 'block'; document.getElementById('sign-recebedor').focus(); return; }
   if(!hasSig){ errBox.textContent = 'A assinatura do recebedor é obrigatória.'; errBox.style.display = 'block'; return; }
-  const btn = document.getElementById('signBtn'); btn.disabled = true;
+
+  const btn = document.getElementById('signBtn');
+  btn.disabled = true;
   const isBatch = batchSigningIds.length > 0;
   const ids = isBatch ? [...batchSigningIds] : [currentId];
   const selected = ids.map(id => protocolos.find(x => x.id === id)).filter(p => p && p.status === 'pendente');
-  const signature = canvas.toDataURL('image/png');
+  const snapshots = selected.map(p => ({ id: p.id, values: { ...p } }));
+  let savedAll = false;
+
   try{
     if(!selected.length) throw new Error('Nenhum protocolo pendente encontrado.');
+    if(isBatch && !window.JSZip) throw new Error('Biblioteca de ZIP não carregada.');
+
     const now = new Date().toISOString();
-    for(const p of selected){ p.recebedor=signReceiver; p.assinatura=signature; p.entregueEm=now; p.status='entregue'; await saveProtocol(p); }
-    btn.textContent = isBatch ? 'Gerando PDFs…' : 'Gerando PDF…';
-    if(isBatch){
-      if(!window.JSZip) throw new Error('Biblioteca de ZIP não carregada.');
-      const zip=new JSZip(), usedNames=new Set();
+
+    // Primeiro persiste todos os protocolos. Se uma gravação falhar,
+    // tenta restaurar no banco o estado anterior de todos os selecionados.
+    try{
       for(const p of selected){
-        let base=`protocolo-entrega_${slugify(p.departamento)}_SC_${slugify(p.solicitacao)}`, filename=`${base}.pdf`, n=2;
-        while(usedNames.has(filename.toLowerCase())){ filename=`${base}_${n}.pdf`; n++; }
-        usedNames.add(filename.toLowerCase());
-        zip.file(filename, await buildMergedPdfBlob(p));
+        p.recebedor = signReceiver;
+        p.assinatura = canvas.toDataURL('image/png');
+        p.entregueEm = now;
+        p.status = 'entregue';
+        await saveProtocol(p);
       }
-      const zipBlob=await zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});
-      const url=URL.createObjectURL(zipBlob), a=document.createElement('a'); a.href=url; a.download=`protocolos-assinados_${new Date(now).toLocaleDateString('pt-BR').replace(/\//g,'-')}.zip`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1500);
-      selectedPendingIds.clear(); batchSigningIds=[]; currentId=selected[0].id;
-      document.getElementById('stamp-date').textContent=`${selected.length} protocolos`;
-      document.querySelector('#view-success h2').textContent='Protocolos entregues';
-      document.querySelector('#view-success p').textContent=`${selected.length} protocolos foram assinados e os PDFs foram baixados em um ZIP.`;
-      showView('view-success');
-    }else{
-      await gerarPDF(selected[0]); selectedPendingIds.delete(selected[0].id); currentId=selected[0].id;
-      document.getElementById('stamp-date').textContent=formatDateShort(selected[0].entregueEm);
-      document.querySelector('#view-success h2').textContent='Protocolo entregue';
-      document.querySelector('#view-success p').textContent='O PDF foi baixado com a assinatura digital.';
-      showView('view-success');
+      savedAll = true;
+    }catch(saveErr){
+      let rollbackFailed = false;
+      for(const snapshot of snapshots){
+        const current = protocolos.find(x => x.id === snapshot.id) || snapshot.values;
+        Object.assign(current, snapshot.values);
+        try{
+          await saveProtocol(current);
+        }catch(rollbackErr){
+          rollbackFailed = true;
+          console.error('Falha ao restaurar protocolo após erro na assinatura:', snapshot.id, rollbackErr);
+        }
+      }
+      try{ await loadData(); }catch(refreshErr){ console.error('Falha ao recarregar protocolos após rollback:', refreshErr); }
+      throw new Error(
+        rollbackFailed
+          ? 'Não foi possível concluir a assinatura e houve falha ao restaurar um ou mais protocolos. Atualize a tela e confira os registros.'
+          : 'Não foi possível salvar a assinatura. Os protocolos foram restaurados ao estado anterior.'
+      );
+    }
+
+    // A partir daqui os protocolos já estão salvos como entregues.
+    // Se o PDF falhar, não os voltamos indevidamente para pendentes.
+    try{
+      btn.textContent = isBatch ? 'Gerando PDFs…' : 'Gerando PDF…';
+      if(isBatch){
+        const zip = new JSZip();
+        const usedNames = new Set();
+        for(const p of selected){
+          let base = `protocolo-entrega_${slugify(p.departamento)}_SC_${slugify(p.solicitacao)}`;
+          let filename = `${base}.pdf`;
+          let n = 2;
+          while(usedNames.has(filename.toLowerCase())){ filename = `${base}_${n}.pdf`; n++; }
+          usedNames.add(filename.toLowerCase());
+          zip.file(filename, await buildMergedPdfBlob(p));
+        }
+        const zipBlob = await zip.generateAsync({type:'blob', compression:'DEFLATE', compressionOptions:{level:6}});
+        const url = URL.createObjectURL(zipBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `protocolos-assinados_${new Date(now).toLocaleDateString('pt-BR').replace(/\//g,'-')}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        selectedPendingIds.clear();
+        batchSigningIds = [];
+        currentId = selected[0].id;
+        document.getElementById('stamp-date').textContent = `${selected.length} protocolos`;
+        document.querySelector('#view-success h2').textContent = 'Protocolos entregues';
+        document.querySelector('#view-success p').textContent = `${selected.length} protocolos foram assinados e os PDFs foram baixados em um ZIP.`;
+        showView('view-success');
+      }else{
+        await gerarPDF(selected[0]);
+        selectedPendingIds.delete(selected[0].id);
+        currentId = selected[0].id;
+        document.getElementById('stamp-date').textContent = formatDateShort(selected[0].entregueEm);
+        document.querySelector('#view-success h2').textContent = 'Protocolo entregue';
+        document.querySelector('#view-success p').textContent = 'O PDF foi baixado com a assinatura digital.';
+        showView('view-success');
+      }
+    }catch(pdfErr){
+      console.error('Protocolos salvos, mas houve falha ao gerar o PDF:', pdfErr);
+      selectedPendingIds.clear();
+      batchSigningIds = [];
+      currentId = selected[0].id;
+      activeTab = 'entregues';
+      if(protocolViewMode === 'cc'){
+        protocolViewMode = 'all';
+        selectedPendingDepartments.clear();
+        document.getElementById('list-view-mode').value = 'all';
+      }
+      document.getElementById('tab-pendentes').classList.remove('active');
+      document.getElementById('tab-entregues').classList.add('active');
+      showView('view-list');
+      renderList();
+      showToast(
+        isBatch
+          ? 'Assinaturas salvas. Não foi possível gerar o ZIP; abra Entregues para baixar os PDFs novamente.'
+          : 'Assinatura salva. Não foi possível gerar o PDF; abra Entregues para baixá-lo novamente.'
+      );
     }
   }catch(err){
-    errBox.textContent=isBatch ? 'Não foi possível concluir a assinatura em lote.' : 'Não foi possível gerar o PDF. Tente novamente.'; errBox.style.display='block'; console.error(err);
-    for(const p of selected){ p.status='pendente'; p.entregueEm=null; }
-  }finally{ btn.disabled=false; btn.textContent='Confirmar recebimento'; }
+    errBox.textContent = err?.message || 'Não foi possível confirmar o recebimento.';
+    errBox.style.display = 'block';
+    console.error('Confirmação de recebimento:', err);
+  }finally{
+    btn.disabled = false;
+    btn.textContent = 'Confirmar recebimento';
+  }
 }
 
 async function redownloadLast(){
