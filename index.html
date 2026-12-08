@@ -467,6 +467,18 @@
         ></div>
       </div>
 
+      <div id="pending-batch-download" class="batch-download" hidden>
+        <div class="batch-title"><span class="dot"></span>Baixar PDFs dos pendentes</div>
+        <div class="batch-row">
+          <div>
+            <label for="pending-batch-date">Data de criação dos protocolos</label>
+            <input type="date" id="pending-batch-date">
+          </div>
+          <button type="button" class="batch-btn" id="pending-batch-download-btn" onclick="downloadPendingPDFs()">Baixar ZIP</button>
+        </div>
+        <div class="batch-hint">Baixa somente os protocolos ainda pendentes criados na data escolhida, respeitando os filtros de lista e departamentos selecionados acima.</div>
+      </div>
+
       <div id="batch-signing" class="batch-download batch-signing" hidden>
         <div class="batch-title"><span class="dot"></span>Assinatura em lote</div>
         <div class="batch-row batch-sign-row">
@@ -783,6 +795,18 @@ let batchSigningIds = [];
 
 function initBatchDate(){
   const el = document.getElementById('batch-date');
+  if(el && !el.value){
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth()+1).padStart(2,'0');
+    const dd = String(now.getDate()).padStart(2,'0');
+    el.value = `${yyyy}-${mm}-${dd}`;
+  }
+}
+
+
+function initPendingBatchDate(){
+  const el = document.getElementById('pending-batch-date');
   if(el && !el.value){
     const now = new Date();
     const yyyy = now.getFullYear();
@@ -1351,6 +1375,7 @@ function renderList(){
   const pendentes = protocolos.filter(p => p.status === 'pendente').sort((a,b) => new Date(a.criadoEm) - new Date(b.criadoEm));
   const entregues = protocolos.filter(p => p.status === 'entregue').sort((a,b) => new Date(b.entregueEm) - new Date(a.entregueEm));
   const batchBox = document.getElementById('batch-download');
+  const pendingBatchBox = document.getElementById('pending-batch-download');
   const sheetSyncBox = document.getElementById('sheet-sync');
   const signBatchBox = document.getElementById('batch-signing');
 
@@ -1367,6 +1392,11 @@ function renderList(){
   if(batchBox){
     batchBox.hidden = activeTab !== 'entregues';
     if(activeTab === 'entregues') initBatchDate();
+  }
+
+  if(pendingBatchBox){
+    pendingBatchBox.hidden = activeTab !== 'pendentes';
+    if(activeTab === 'pendentes') initPendingBatchDate();
   }
 
   if(sheetSyncBox){
@@ -2427,6 +2457,87 @@ async function gerarPDF(entry){
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function downloadPendingPDFs(){
+  const dateInput = document.getElementById('pending-batch-date');
+  const btn = document.getElementById('pending-batch-download-btn');
+  const selectedDate = dateInput ? dateInput.value : '';
+
+  if(!selectedDate){
+    showToast('Selecione uma data.');
+    return;
+  }
+  if(!window.JSZip){
+    showToast('Não foi possível carregar o compactador ZIP.');
+    return;
+  }
+
+  // Usa os mesmos filtros da tela: lista, departamentos da lista ou departamentos pendentes.
+  const entries = getFilteredProtocols(
+    protocolos.filter(p => {
+      if(p.status !== 'pendente') return false;
+      const rawDate = String(p.dataEntrega || p.criadoEm || '').trim();
+      if(!rawDate) return false;
+
+      // dataEntrega é armazenada como YYYY-MM-DD. Se estiver ausente, usa a data de criadoEm.
+      let protocolDate = rawDate;
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(protocolDate)){
+        const parsed = new Date(rawDate);
+        if(Number.isNaN(parsed.getTime())) return false;
+        const yyyy = parsed.getFullYear();
+        const mm = String(parsed.getMonth()+1).padStart(2,'0');
+        const dd = String(parsed.getDate()).padStart(2,'0');
+        protocolDate = `${yyyy}-${mm}-${dd}`;
+      }
+      return protocolDate === selectedDate;
+    })
+  ).sort((a,b) => new Date(a.criadoEm || a.dataEntrega) - new Date(b.criadoEm || b.dataEntrega));
+
+  if(entries.length === 0){
+    showToast('Nenhum protocolo pendente encontrado nessa data e com os filtros selecionados.');
+    return;
+  }
+
+  const originalText = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = 'Gerando ZIP…'; }
+
+  try{
+    const zip = new JSZip();
+    const usedNames = new Set();
+
+    for(const entry of entries){
+      let base = `protocolo-pendente_${slugify(entry.departamento)}_SC_${slugify(entry.solicitacao)}`;
+      let filename = `${base}.pdf`;
+      let n = 2;
+      while(usedNames.has(filename.toLowerCase())){
+        filename = `${base}_${n}.pdf`;
+        n++;
+      }
+      usedNames.add(filename.toLowerCase());
+      zip.file(filename, await buildMergedPdfBlob(entry));
+    }
+
+    const zipBlob = await zip.generateAsync({
+      type:'blob',
+      compression:'DEFLATE',
+      compressionOptions:{level:6}
+    });
+    const url = URL.createObjectURL(zipBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `protocolos-pendentes_${selectedDate.split('-').reverse().join('-')}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast(`${entries.length} protocolo${entries.length === 1 ? '' : 's'} pendente${entries.length === 1 ? '' : 's'} incluído${entries.length === 1 ? '' : 's'} no ZIP.`);
+  }catch(err){
+    console.error('Download dos protocolos pendentes:', err);
+    showToast('Não foi possível gerar o ZIP dos pendentes.');
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = originalText; }
+  }
 }
 
 async function downloadDayPDFs(){
