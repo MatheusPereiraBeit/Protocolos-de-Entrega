@@ -2111,7 +2111,7 @@ async function confirmSign(){
         const zip = new JSZip();
         const usedNames = new Set();
         for(const p of selected){
-          let base = `protocolo-entrega_${slugify(p.departamento)}_SC_${slugify(p.solicitacao)}`;
+          let base = `protocolo-entrega_${slugify(p.departamento)}${p.lista ? `_${slugify(p.lista)}` : ''}_SC_${slugify(p.solicitacao)}`;
           let filename = `${base}.pdf`;
           let n = 2;
           while(usedNames.has(filename.toLowerCase())){ filename = `${base}_${n}.pdf`; n++; }
@@ -2452,7 +2452,7 @@ async function gerarPDF(entry){
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `protocolo-entrega_${slugify(entry.departamento)}_SC_${slugify(entry.solicitacao)}.pdf`;
+  a.download = `protocolo-entrega_${slugify(entry.departamento)}${entry.lista ? `_${slugify(entry.lista)}` : ''}_SC_${slugify(entry.solicitacao)}.pdf`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -2507,7 +2507,7 @@ async function downloadPendingPDFs(){
     const usedNames = new Set();
 
     for(const entry of entries){
-      let base = `protocolo-pendente_${slugify(entry.departamento)}_SC_${slugify(entry.solicitacao)}`;
+      let base = `protocolo-pendente_${slugify(entry.departamento)}${entry.lista ? `_${slugify(entry.lista)}` : ''}_SC_${slugify(entry.solicitacao)}`;
       let filename = `${base}.pdf`;
       let n = 2;
       while(usedNames.has(filename.toLowerCase())){
@@ -2577,7 +2577,7 @@ async function downloadDayPDFs(){
     const usedNames = new Set();
 
     for(const entry of entries){
-      let base = `protocolo-entrega_${slugify(entry.departamento)}_SC_${slugify(entry.solicitacao)}`;
+      let base = `protocolo-entrega_${slugify(entry.departamento)}${entry.lista ? `_${slugify(entry.lista)}` : ''}_SC_${slugify(entry.solicitacao)}`;
       let filename = `${base}.pdf`;
       let n = 2;
 
